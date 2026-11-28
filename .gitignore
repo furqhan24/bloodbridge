@@ -1,0 +1,12 @@
+.env
+venv/
+__pycache__/
+*.pyc
+*.db
+*.db-wal
+*.db-shm
+setup_output.txt
+.pytest_cache/
+.vscode/
+*.log
+.crewai/
