@@ -1,260 +1,188 @@
-# BloodBridge: AI-Powered Blood Supply Coordination Agent
+# 🩸 BloodBridge — AI-Powered Blood Supply Coordination
 
-BloodBridge helps hospitals find blood quickly. A hospital sends an urgent request, six AI agents check stock across connected blood banks, and the system recommends the best transfer. **An authorized person must approve every transfer before any stock changes.**
+[![Streamlit App](https://img.shields.io/badge/Live%20Demo-Streamlit%20Cloud-FF4B4B?logo=streamlit&logoColor=white)](https://bloodbridge1.streamlit.app/)
+[![Python](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![CrewAI](https://img.shields.io/badge/Orchestration-CrewAI-000000)](https://www.crewai.com/)
 
-> **Disclaimer:** This is an academic prototype using sample data. It is decision support only, not a medical device. Real blood compatibility, crossmatching and release decisions must be made by qualified clinical staff.
->
-> **Clinical disclaimer:** The plasma and platelet compatibility rules in this prototype are **simplified and must be verified against a current clinical transfusion medicine reference before any real use.** Red blood cell rules are also simplified (ABO only, no antibody screen).
+**Live Demo:** **[https://bloodbridge1.streamlit.app/](https://bloodbridge1.streamlit.app/)**
+
+BloodBridge is a human-in-the-loop multi-agent blood supply coordination prototype. A hospital submits an urgent request in natural language, six specialized AI agents analyze inventory, compatibility, and logistics across connected blood banks, and the system recommends an optimal transfer. **An authorized human approver must approve every transfer before any stock is reserved or any notification is sent.**
+
+> **Academic & Clinical Disclaimer:** This project is an academic prototype using sample data. It is a decision-support tool only—not a medical device. Compatibility rules for red blood cells (ABO+Rh only, no antibody screen), plasma, and platelets are **simplified and must be verified against a current clinical transfusion medicine reference before any real-world use.**
 
 ---
 
-## How it works
+## Key Features
 
-A request such as *"St. John Hospital urgently needs 8 units of O-positive red blood cells within 30 minutes"* passes through two phases:
+- **Two-Phase Hybrid AI Architecture:**
+  - **Phase 1 (Request Analysis):** Extracts structured fields (`requesting_hospital`, `blood_group`, `component_type`, `quantity_requested`, `deadline_mins`) from untrusted free text into JSON without guessing. Missing or ambiguous fields trigger an editable clarification form before downstream agents run.
+  - **Phase 2 (Five-Agent Analysis):** Runs Inventory, Compatibility, Location & Logistics, Priority, and Coordination agents sequentially using validated inputs.
+- **Deterministic Safety Rules in Python:** Compatibility, shelf-life minimums, minimum bank reserves, delivery ETAs, and authorization are enforced in plain Python ([`tools.py`](tools.py))—never left to the LLM. Exact blood group matches are prioritized to conserve universal-donor `O-` stock.
+- **Multi-Component Support:** Supports **red blood cells** (≥3 days expiry), **plasma** (reverse ABO, Rh ignored, ≥1 day expiry), and **platelets** (conservative identical ABO+Rh, ≥1 day expiry).
+- **Role-Based Access Control (RBAC):**
+  - `hospital_staff`: Submits requests strictly scoped to their own hospital and views their hospital's transfers read-only.
+  - `bank_staff`: Reviews and approves/rejects pending transfers **only** for their assigned blood bank.
+  - `admin`: Full access across all hospitals, banks, and the audit log.
+  - PBKDF2-SHA256 password hashing (per-user salt, 260,000 iterations) and a 5-failure login lockout.
+- **Session-Independent Approvals & Stock Re-Check:** Pending transfers are persisted in SQLite (`PENDING_HUMAN_APPROVAL`). When a bank staff member approves, live inventory and expiry are re-checked before deducting stock.
+- **Safe Notifications:** Drafts are saved on transfer creation (`DRAFT`) and only dispatched after human approval (`SENT_SIMULATED` by default, or SMTP email / Telegram Bot when configured). Failures never roll back an approval.
+- **Tamper-Evident Audit Log & Safe Exports:** SQLite `BEFORE UPDATE` and `BEFORE DELETE` triggers enforce an append-only `audit_log` linking requests (`REQ-XXXXXX`) to transfers (`TRF-XXXXXX`), approvals, denials, logins, lockouts, logouts, and notifications. CSV exports include both UTC and local timestamps and neutralize spreadsheet formula injection (`=`, `+`, `-`, `@`, `\t`, `\r`).
 
-**Phase 1 — Request Analysis:** A single agent parses the request into structured fields. Missing or unclear fields are returned to the user for completion before the analysis runs. This prevents the agents from guessing.
+---
 
-**Phase 2 — Five-agent analysis:** Only runs after all fields are validated.
+## How It Works
 
 | # | Agent | Responsibility |
 |---|-------|----------------|
-| 1 | Request Analysis Agent | Extracts hospital, blood group, component, quantity and deadline |
-| 2 | Inventory Agent | Reads stock levels across all blood banks |
-| 3 | Compatibility Agent | Applies compatibility rules for the requested component |
-| 4 | Location and Logistics Agent | Checks which banks can deliver before the deadline |
-| 5 | Priority Agent | Ranks the options that passed every check |
-| 6 | Coordination Agent | Creates the transfer request and drafts messages, pending approval |
-
-**Safety design:** the medical and logistics rules (compatibility, expiry, minimum reserve, delivery time) are plain Python functions in `tools.py`. The agents call them as tools, so the rules cannot be changed by the model. The transfer-creation tool also re-validates the chosen bank, so a bank that failed a safety check cannot be turned into a transfer. Stock is deducted only when a human clicks **Approve**, and stock is checked again at that moment.
-
-### Rules enforced in code
-- ABO red cell compatibility (for example, O+ can receive O+ and O−)
-- Plasma: reverse ABO (Rh irrelevant); recipient AB+ can only use AB plasma, etc.
-- Platelets: conservative identical ABO+Rh match only
-- Each bank keeps a **minimum reserve**, which is never offered
-- Blood expiring sooner than the component's minimum is rejected (3d for red cells, 1d for plasma/platelets)
-- Delivery time (distance / speed) must meet the hospital's deadline
-- Exact blood group matches are preferred, to save universal-donor O− stock
+| 1 | **Request Analysis Agent** | Parses hospital text into structured JSON (Phase 1) |
+| 2 | **Inventory Agent** | Reads live stock, minimum reserves, and expiry across banks |
+| 3 | **Compatibility Agent** | Applies component-specific compatibility rules |
+| 4 | **Location & Logistics Agent** | Computes delivery ETAs and filters against the deadline |
+| 5 | **Priority Agent** | Ranks passing candidates (exact match → shortest ETA → freshest stock) |
+| 6 | **Coordination Agent** | Re-validates the selection, creates a pending transfer, and drafts notifications |
 
 ---
 
-## Tech stack
+## Tech Stack
 
-- **Python** 3.12 or 3.13
-- **CrewAI** for the multi-agent orchestration
-- **Google Gemini** (free API tier) as the language model
-- **SQLite** for banks, inventory and transfers
-- **Streamlit** for the web interface
-- **pytest** for the test suite
+- **Language:** Python 3.13
+- **Multi-Agent Framework:** CrewAI (`1.15.44`)
+- **LLM:** Google Gemini API (`MODEL_NAME` configured via `.env`, e.g., `gemini-3.5-flash-lite`)
+- **Database:** SQLite (WAL mode, foreign keys enabled, append-only audit triggers)
+- **Web UI:** Streamlit (`1.67.0`) & Pandas
+- **Testing:** `pytest` (`9.2.0`)
 
 ---
 
-## Project structure
+## Project Structure
 
-```
+```text
 bloodbridge/
-├── agents.py          # six CrewAI agents, two-phase run_phase1 / run_phase2
-├── app.py             # Streamlit interface (login, tabs, Approve / Reject)
-├── database.py        # creates the SQLite database with sample data
-├── notify.py          # notification dispatch (simulated + optional SMTP/Telegram)
-├── tools.py           # safety rules, stock search, transfer approval, auth
+├── agents.py          # Six CrewAI agents, two-phase run_phase1 / run_phase2
+├── app.py             # Streamlit UI (login, Requests, Notifications, Audit Log)
+├── database.py        # SQLite schema, triggers, and demo data seeding
+├── notify.py          # Notification dispatch (simulated + optional SMTP/Telegram)
+├── tools.py           # Deterministic safety rules, RBAC, audit logging, CSV sanitizer
 ├── tests/
-│   ├── conftest.py    # pytest fixtures (temp DB)
-│   └── test_tools.py  # ~50 unit tests (no LLM calls)
-├── requirements.txt   # Python packages
-├── .env.example       # template for your API key (copy to .env)
-├── .gitignore
+│   ├── conftest.py    # Pytest temporary SQLite database fixture
+│   └── test_tools.py  # 84 deterministic unit tests (no LLM calls)
+├── requirements.txt   # Pinned Python dependencies
+├── .env.example       # Environment variable template (copy to .env)
+├── CONTRIBUTING.md    # Team Git workflow and editing guidelines
+├── TEAM_TASKS.md      # Open feature and extension tasks
 └── README.md
 ```
 
-`bloodbridge.db` is created when you run `database.py`. It is not committed to Git.
-
 ---
 
-## Setup
+## Local Setup
 
-### 1. Get the code
-```
+### 1. Clone the repository
+```bash
 git clone <your-repository-url>
 cd bloodbridge
 ```
 
 ### 2. Create and activate a virtual environment
 
-**Windows**
-```
+**Windows (PowerShell):**
+```powershell
 python -m venv venv
 venv\Scripts\activate
 ```
-If PowerShell says scripts are disabled, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once and try again.
+*(If PowerShell blocks script activation, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once.)*
 
-**Mac / Linux**
-```
+**macOS / Linux:**
+```bash
 python3 -m venv venv
 source venv/bin/activate
 ```
 
-You should see `(venv)` at the start of your terminal line.
-
-### 3. Install the packages
-```
+### 3. Install dependencies
+```bash
 pip install -r requirements.txt
 ```
-This can take several minutes.
 
-### 4. Add your Gemini API key
-1. Go to [aistudio.google.com](https://aistudio.google.com) and sign in with a personal Google account.
-2. Click **Get API key**, then **Create API key**, and copy it.
-3. Copy `.env.example` to a new file named `.env` and fill it in:
-   ```
+### 4. Configure environment variables
+1. Create a Gemini API key at [aistudio.google.com](https://aistudio.google.com).
+2. Copy `.env.example` to `.env` and set your `GEMINI_API_KEY` (never commit `.env`):
+   ```env
    GEMINI_API_KEY=your_key_here
    MODEL_NAME=gemini-3.5-flash-lite
+   TIMEZONE=Asia/Kolkata
    ```
 
-**Never commit `.env` or share your key.** Each team member should use their own key. If a key leaks, delete it in AI Studio and create a new one.
-
-### 5. Create the database
-```
+### 5. Initialize the database
+```bash
 python database.py
 ```
-This creates `bloodbridge.db` with five sample blood banks and prints the stock table and the demo account credentials. **Running it again resets all stock and deletes all transfers.**
+Creates `bloodbridge.db` with 5 blood banks, 20 stock rows, and 9 demo accounts. **Re-running resets all stock, transfers, and logs.**
 
-### 6. Run the tests (optional but recommended)
-```
-pip install pytest
-python -m pytest tests/ -v
-```
-
-### 7. Run the app
-```
+### 6. Run the app
+```bash
 streamlit run app.py
 ```
-The app opens at `http://localhost:8501`. Press Ctrl+C in the terminal to stop it.
+Opens at `http://localhost:8501`. *(On Streamlit Cloud, `app.py` automatically initializes `bloodbridge.db` on first boot if the `users` table is missing.)*
 
 ---
 
-## Demo accounts
+## Demo Accounts
 
-> **DEMO ONLY — do not use in production. These accounts exist for testing.**
+> **DEMO ONLY — do not use in production.**
 
-When you run `python database.py`, the terminal prints the generated passwords. You can fix them across resets by setting environment variables in `.env`:
+When `python database.py` runs, passwords come from `DEMO_PW_*` environment variables (printing `(from .env)`), or are randomly generated and printed once to the terminal if unset:
 
-| Variable | Username | Role | Scope |
-|----------|----------|------|-------|
-| `DEMO_PW_HOSPITAL` | `hospital1` | hospital_staff | St. John Hospital |
-| `DEMO_PW_HOSPITAL2` | `hospital2` | hospital_staff | City Hospital |
-| `DEMO_PW_HOSPITAL3` | `hospital3` | hospital_staff | Green Valley Hospital |
-| `DEMO_PW_BANK001` | `bank_001` | bank_staff | BANK_001 (Central Blood Bank) |
-| `DEMO_PW_BANK002` | `bank_002` | bank_staff | BANK_002 (Metro Health Depot) |
-| `DEMO_PW_BANK003` | `bank_003` | bank_staff | BANK_003 (St. Jude Reserve) |
-| `DEMO_PW_BANK004` | `bank_004` | bank_staff | BANK_004 (City West Blood Center) |
-| `DEMO_PW_BANK005` | `bank_005` | bank_staff | BANK_005 (Lakeside Blood Bank) |
-| `DEMO_PW_ADMIN` | `admin` | admin | All banks and transfers |
-
-**Role permissions:**
-- `hospital_staff` — submit requests, view their hospital's transfers
-- `bank_staff` — approve or reject transfers from their bank only
-- `admin` — full access including audit log
-
-After 5 failed login attempts within 5 minutes, the account is temporarily locked.
+| Env Variable | Username | Role | Scope |
+|---|---|---|---|
+| `DEMO_PW_HOSPITAL` | `hospital1` | `hospital_staff` | St. John Hospital |
+| `DEMO_PW_HOSPITAL2` | `hospital2` | `hospital_staff` | City Hospital |
+| `DEMO_PW_HOSPITAL3` | `hospital3` | `hospital_staff` | Green Valley Hospital |
+| `DEMO_PW_BANK001` | `bank_001` | `bank_staff` | BANK_001 (Central Blood Bank) |
+| `DEMO_PW_BANK002` | `bank_002` | `bank_staff` | BANK_002 (Metro Health Depot) |
+| `DEMO_PW_BANK003` | `bank_003` | `bank_staff` | BANK_003 (St. Jude Reserve) |
+| `DEMO_PW_BANK004` | `bank_004` | `bank_staff` | BANK_004 (City West Blood Center) |
+| `DEMO_PW_BANK005` | `bank_005` | `bank_staff` | BANK_005 (Lakeside Blood Bank) |
+| `DEMO_PW_ADMIN` | `admin` | `admin` | All banks, hospitals & audit log |
 
 ---
 
-## Notification providers
+## Notifications & Timezone
 
-BloodBridge sends two draft messages (one to the blood bank, one to the hospital) when a transfer is created. By default these use the **simulated** provider, which marks them `SENT_SIMULATED` in the UI without sending anything — no credentials required.
-
-Optional real providers (enabled when the env vars are present):
-- **SMTP email:** set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`
-- **Telegram bot:** set `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`
-
-Notification failures do **not** roll back an approval; errors are shown in the Notifications tab.
+- **Notifications:** Defaults to the **simulated** provider (`SENT_SIMULATED` in the Notifications tab, zero credentials needed). Optional real providers activate when `SMTP_HOST`/`SMTP_USER`/`SMTP_PASSWORD` or `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` are set.
+- **Timezone:** All timestamps are stored in UTC (`YYYY-MM-DDTHH:MM:SSZ`) and converted for display using `TIMEZONE` (default `Asia/Kolkata`) via Python `zoneinfo` + `tzdata`.
 
 ---
 
-## Timezone
+## Running Tests
 
-All timestamps are stored in UTC and displayed in the timezone set by the `TIMEZONE` env var (default: `Asia/Kolkata`). On Windows, `tzdata` must be installed (it is listed in `requirements.txt`).
+The deterministic test suite uses a temporary SQLite database and makes **no** Gemini API calls:
 
----
-
-## Using BloodBridge
-
-1. Log in with one of the demo accounts (passwords printed by `python database.py`).
-2. Type or paste a hospital request into the box (an example is pre-filled).
-3. Click **Find blood**. Phase 1 parses the request; if any field is unclear, an editable form appears.
-4. After Phase 2, review the recommended transfer and expand each agent's panel.
-5. An authorised approver (bank_staff for that bank, or admin) clicks **Approve** to reserve stock, or **Reject** to cancel with no change.
-6. After approval, notifications are sent (simulated by default).
-7. The **Notifications** tab shows all messages and their status.
-8. The **Audit Log** tab (admin only) records every login, approval and rejection.
-
-### Try these scenarios
-- `St. John Hospital urgently needs 8 units of O-positive red blood cells, delivery needed within 30 minutes.` → Central Blood Bank (exact match).
-- Run the same request again after approving. Central no longer has enough free units, so Lakeside Blood Bank is chosen.
-- `City Hospital needs 30 units of AB-negative red blood cells within 10 minutes.` → No bank qualifies; manual-review warning.
-- Try submitting a request with the quantity missing to see the clarification form.
-- Try approving as `hospital1` — permission is denied.
-
-To restore the original demo data at any time, run `python database.py`.
-
----
-
-## Running the tests
-
-```
-pip install pytest
+```bash
 python -m pytest tests/ -v
 ```
 
-The test suite covers (all without LLM calls):
-- `normalize_blood_group`: 15 cases including "O-positive", "O positive", "O neg", "AB+", garbage
-- Compatibility for red blood cells, plasma and platelets
-- `validate_request`: 14 edge cases including null fields, wrong types, out-of-range quantities
-- Permission checks: hospital_staff cannot approve; bank_staff cannot approve another bank's transfer; admin can approve any
-- Approval re-check: blocked when stock was depleted or expired between recommendation and approval
-- Double-approve refused; approve-after-reject refused
-- Notifications: saved as DRAFT on creation, sent after approval, cancelled after rejection
-- Timezone conversion: UTC → IST, UTC → BST
+Coverage includes blood group normalization, compatibility across all three components, `validate_request` edge cases, RBAC permissions, hospital scoping, session-independent pending approvals, stock re-checks, double-approve refusal, notification lifecycle, lockout after 5 failures, append-only audit triggers, and CSV formula sanitization.
 
 ---
 
-## Current status
+## Current Status
 
-- **Deterministic logic:** Covered by automated unit tests (`python -m pytest tests/ -v`), including safety rules, permissions, hospital scoping, notifications, append-only audit triggers, and CSV export sanitization.
-- **Live six-agent run:** Has **not** been re-verified since the latest audit-log changes because the Gemini free-tier quota was exhausted.
-- **Open verification item:** Confirming in a live six-agent run that the `TRANSFER_CREATED` audit row records the expected `username` and `REQ-` reference end-to-end is still open.
-
----
-
-## Troubleshooting
-
-| Problem | What to do |
-|---------|-----------|
-| Error mentioning **503** or "high demand" | The model is busy. Wait a minute and retry, or update `MODEL_NAME` in `.env`. |
-| Error mentioning **429** | Free-tier limit reached. Wait a minute and retry. |
-| Error mentioning **404** or "model no longer available" | Model names change often. Update `MODEL_NAME` in `.env`. |
-| Request hangs for more than 5 minutes | Press Ctrl+C, check your internet connection (turn off any VPN), and try again. |
-| `No key found` or authentication errors | Check that `.env` is in the project root and has no spaces around the key. |
-| `(venv)` is missing from the terminal | Activate the virtual environment again (step 2). |
-| Streamlit asks for an email on first run | Press Enter to skip. |
-| Login page appears blank | Try a hard refresh (Ctrl+Shift+R). |
+- **Deterministic logic:** Covered by 84 automated unit tests (`python -m pytest tests/ -v`).
+- **Live six-agent run:** Has **not** been re-verified since the latest audit-log updates because the Gemini free-tier quota was exhausted.
+- **Open verification item:** Confirming in a live six-agent run that the `TRANSFER_CREATED` audit row records the expected `username` and `REQ-` reference end-to-end remains open.
 
 ---
 
-## Known limitations and simplifications
+## Known Limitations
 
-- **Compatibility rules are simplified:** ABO only for red cells (no antibody screen), simplified plasma and platelet rules. See clinical disclaimer above.
-- Uses sample data and fixed average speeds — not live traffic.
-- A request is fulfilled from a single bank; cannot yet combine stock from multiple banks.
-- Lockout is in-memory and resets when the app restarts.
-- The free Gemini tier has rate limits and occasional outages.
-
-## Possible extensions
-- Split a large order across two or more banks
-- Real travel times through a maps API
-- Dashboard with expiry alerts and transfer charts
-- Antibody screen and crossmatch tracking
-- Shortage forecasting from past usage
+- Compatibility rules are simplified for an academic prototype (no antibody screen or crossmatching).
+- Delivery ETAs use fixed average speeds (`dist_km / speed_kmh`) rather than live traffic.
+- Each request is fulfilled from a single bank (multi-bank split orders are not yet supported).
+- Login lockout state is held in memory and resets on app restart.
+- Free-tier Gemini API rate limits (`429`/`503`) can affect live agent runs.
 
 ---
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for branch/PR rules and [TEAM_TASKS.md](TEAM_TASKS.md) for open teammate tasks.
