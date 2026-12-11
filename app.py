@@ -13,16 +13,36 @@ import pandas as pd
 import streamlit as st
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+st.set_page_config(page_title="BloodBridge", page_icon="🩸", layout="wide")
+
+# Sync Streamlit Cloud secrets into os.environ before importing project modules
+try:
+    for _sk, _sv in st.secrets.items():
+        if isinstance(_sv, str) and _sk not in os.environ:
+            os.environ[_sk] = _sv
+except Exception:
+    pass
+
 import database
 import tools as bb
 import notify as notif
 from agents import run_phase1, run_phase2
 
-st.set_page_config(page_title="BloodBridge", page_icon="🩸", layout="wide")
 
-# Auto-create the database on first boot (needed for cloud hosts like Streamlit Cloud)
-if not os.path.exists(database.DB_PATH):
-    database.init_db()
+def _ensure_db():
+    """Initialize SQLite schema and demo accounts if the users table is missing."""
+    conn = database.get_connection()
+    try:
+        has_users = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'"
+        ).fetchone()
+    finally:
+        conn.close()
+    if not has_users:
+        database.init_db()
+
+
+_ensure_db()
 
 # ---------------------------------------------------------------------------
 # Timezone helpers (Task 5)
