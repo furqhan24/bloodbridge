@@ -13,11 +13,16 @@ import pandas as pd
 import streamlit as st
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import database
 import tools as bb
 import notify as notif
 from agents import run_phase1, run_phase2
 
 st.set_page_config(page_title="BloodBridge", page_icon="🩸", layout="wide")
+
+# Auto-create the database on first boot (needed for cloud hosts like Streamlit Cloud)
+if not os.path.exists(database.DB_PATH):
+    database.init_db()
 
 # ---------------------------------------------------------------------------
 # Timezone helpers (Task 5)
